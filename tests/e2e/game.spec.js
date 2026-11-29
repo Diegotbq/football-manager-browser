@@ -291,3 +291,61 @@ test("encerra temporada, registra resultados e inicia a próxima com calendário
   expect(after.historyLeagueMatches).toBe(before.expectedLeagueFixtures);
   expect(after.history.matches.every(match => typeof match.homeScore === "number" && typeof match.awayScore === "number")).toBe(true);
 });
+
+
+test("limpa proposta antiga de outro clube e libera o avanço do calendário", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.clear();
+    localStorage.setItem("fmb-current-day", "2026-07-20");
+    localStorage.setItem("fmb-transfer-save", JSON.stringify({
+      managerOffers: [{
+        id: "stale-manager-offer",
+        clubId: "barcelona",
+        clubName: "Barcelona",
+        status: "pending",
+        date: "2026-07-01"
+      }]
+    }));
+  });
+  await page.goto("/");
+  await expect(page.locator("#club-choice")).toBeVisible({ timeout: 45000 });
+  await page.locator("#club-choice").selectOption("real-madrid");
+  await page.getByRole("button", { name: /CONFIRMAR CLUBE E COMEÇAR CARREIRA/ }).click();
+
+  const before = await page.locator("#current-date").textContent();
+  await page.locator("#advance-day").click();
+  await expect(page.locator("#current-date")).not.toHaveText(before);
+
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("fmb-transfer-save") || "{}"));
+  expect(saved.managerOffers[0].status).toBe("expired");
+});
+
+test("mantém bloqueio para proposta válida e identifica a decisão pendente", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.clear();
+    localStorage.setItem("fmb-current-day", "2026-07-20");
+    localStorage.setItem("fmb-transfer-save", JSON.stringify({
+      managerOffers: [{
+        id: "active-manager-offer",
+        clubId: "barcelona",
+        clubName: "Barcelona",
+        status: "pending",
+        date: "2026-07-20"
+      }]
+    }));
+  });
+  await page.goto("/");
+  await expect(page.locator("#club-choice")).toBeVisible({ timeout: 45000 });
+  await page.locator("#club-choice").selectOption("real-madrid");
+  await page.getByRole("button", { name: /CONFIRMAR CLUBE E COMEÇAR CARREIRA/ }).click();
+
+  const before = await page.locator("#current-date").textContent();
+  let dialogMessage = "";
+  page.once("dialog", async dialog => {
+    dialogMessage = dialog.message();
+    await dialog.accept();
+  });
+  await page.locator("#advance-day").click();
+  expect(dialogMessage).toContain("Proposta para treinar: Barcelona");
+  await expect(page.locator("#current-date")).toHaveText(before);
+});
