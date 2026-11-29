@@ -1704,9 +1704,16 @@ function buildEuropeanQualifiers() {
 }
 function applyNationalPromotionRelegation() {
   const promoted=[],relegated=[];
-  const leagues=(state.db.leagues||[]).filter(l=>l.type==="league"&&Array.isArray(l.teams)&&l.teams.length);
+  const leagues=(state.db.leagues||[]).filter(l=>l.type==="league"&&Array.isArray(l.teams));
   const countries=new Map();
-  leagues.forEach(league=>{const key=String(league.country||"").trim();if(!key)return;if(!countries.has(key))countries.set(key,[]);countries.get(key).push(league);});
+  leagues.forEach(league=>{
+    const key=String(league.country||"").trim();
+    if(!key)return;
+    if(!countries.has(key))countries.set(key,[]);
+    countries.get(key).push(league);
+  });
+
+  const moves=[];
   countries.forEach(group=>{
     if(group.length<2)return;
     const countryConfig=(window.FM_LEAGUES?.countries||[]).find(c=>c.name===group[0].country);
@@ -1714,27 +1721,48 @@ function applyNationalPromotionRelegation() {
     group.sort((a,b)=>{
       const ai=order.indexOf(a.name),bi=order.indexOf(b.name);
       if(ai>=0&&bi>=0)return ai-bi;
-      if(ai>=0)return -1;if(bi>=0)return 1;
+      if(ai>=0)return -1;
+      if(bi>=0)return 1;
       return leagues.indexOf(a)-leagues.indexOf(b);
     });
+
+    // Classificações são congeladas antes de qualquer troca: ninguém pode subir
+    // e ser rebaixado novamente na mesma virada de temporada.
+    const tables=new Map(group.map(league=>[league.id,seasonStandings(league)]));
     for(let i=0;i<group.length-1;i++){
       const upper=group[i],lower=group[i+1];
+      // Não pule divisões vazias: uma equipe só pode mover-se para o nível vizinho.
+      if(!upper.teams.length||!lower.teams.length)continue;
+      const configured=Number(window.FM_LEAGUES?.promotionSpots)||3;
       const spots=Math.min(
-        upper.id==="brasileirao"&&lower.id==="brasileirao-serie-b"?4:Number(window.FM_LEAGUES?.promotionSpots||3),
-        Math.floor(upper.teams.length/2),Math.floor(lower.teams.length/2)
+        upper.id==="brasileirao"&&lower.id==="brasileirao-serie-b"?4:configured,
+        Math.floor(upper.teams.length/2),
+        Math.floor(lower.teams.length/2)
       );
       if(spots<1)continue;
-      const upTable=seasonStandings(upper),downTable=seasonStandings(lower);
-      const goingUp=downTable.slice(0,spots).map(row=>String(row.id));
-      const goingDown=upTable.slice(-spots).map(row=>String(row.id));
-      const upperIds=new Set(upper.teams.map(String)),lowerIds=new Set(lower.teams.map(String));
+      const goingUp=(tables.get(lower.id)||[]).slice(0,spots).map(row=>String(row.id));
+      const goingDown=(tables.get(upper.id)||[]).slice(-spots).map(row=>String(row.id));
+      const upperIds=new Set(upper.teams.map(String));
+      const lowerIds=new Set(lower.teams.map(String));
       if(goingUp.some(id=>upperIds.has(id))||goingDown.some(id=>lowerIds.has(id)))continue;
-      upper.teams=[...upper.teams.filter(id=>!goingDown.includes(String(id))),...goingUp];
-      lower.teams=[...lower.teams.filter(id=>!goingUp.includes(String(id))),...goingDown];
-      goingUp.forEach(id=>{const club=state.db.teams.find(t=>String(t.id)===id);if(club)club.leagueId=upper.id;});
-      goingDown.forEach(id=>{const club=state.db.teams.find(t=>String(t.id)===id);if(club)club.leagueId=lower.id;});
-      promoted.push(...goingUp);relegated.push(...goingDown);
+      moves.push({upper,lower,goingUp,goingDown});
     }
+  });
+
+  // Aplica todas as transferências a partir da fotografia original das divisões.
+  moves.forEach(({upper,lower,goingUp,goingDown})=>{
+    upper.teams=[...upper.teams.filter(id=>!goingDown.includes(String(id))),...goingUp];
+    lower.teams=[...lower.teams.filter(id=>!goingUp.includes(String(id))),...goingDown];
+    goingUp.forEach(id=>{
+      const club=state.db.teams.find(team=>String(team.id)===id);
+      if(club)club.leagueId=upper.id;
+    });
+    goingDown.forEach(id=>{
+      const club=state.db.teams.find(team=>String(team.id)===id);
+      if(club)club.leagueId=lower.id;
+    });
+    promoted.push(...goingUp);
+    relegated.push(...goingDown);
   });
   return {promoted,relegated};
 }

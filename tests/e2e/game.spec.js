@@ -349,3 +349,68 @@ test("mantém bloqueio para proposta válida e identifica a decisão pendente", 
   expect(dialogMessage).toContain("Proposta para treinar: Barcelona");
   await expect(page.locator("#current-date")).toHaveText(before);
 });
+
+
+test("acesso e rebaixamento mantêm cada clube em apenas uma divisão adjacente", async ({ page }) => {
+  page.on("dialog", dialog => dialog.accept());
+  await startCareer(page);
+  const before = await page.evaluate(() => {
+    const leagues = (state.db.leagues || []).filter(league => league.type === "league" && Array.isArray(league.teams));
+    return {
+      leagues: leagues.map(league => ({
+        id: league.id, name: league.name, country: league.country,
+        teams: league.teams.map(String)
+      })),
+      clubs: state.db.teams.map(team => ({ id: String(team.id), leagueId: String(team.leagueId) }))
+    };
+  });
+  await page.evaluate(() => finishSeason());
+  const after = await page.evaluate(() => ({
+    leagues: (state.db.leagues || []).filter(league => league.type === "league" && Array.isArray(league.teams))
+      .map(league => ({ id: league.id, teams: league.teams.map(String) })),
+    clubs: state.db.teams.map(team => ({ id: String(team.id), leagueId: String(team.leagueId) }))
+  }));
+
+  const beforeById = new Map(before.leagues.map(league => [league.id, league]));
+  const afterById = new Map(after.leagues.map(league => [league.id, league]));
+  const beforeClubLeague = new Map(before.clubs.map(club => [club.id, club.leagueId]));
+  const afterClubLeague = new Map(after.clubs.map(club => [club.id, club.leagueId]));
+  const countryOrder = await page.evaluate(() => window.FM_LEAGUES.countries);
+  const orderByCountry = new Map(countryOrder.map(country => [country.name, country.divisions]));
+
+  for (const league of before.leagues) {
+    const next = afterById.get(league.id);
+    expect(next, league.id).toBeTruthy();
+    expect(next.teams.length, league.id).toBe(league.teams.length);
+    expect(new Set(next.teams).size, league.id).toBe(next.teams.length);
+  }
+  for (const club of before.clubs) {
+    const nextLeague = afterClubLeague.get(club.id);
+    expect(nextLeague, club.id).toBeTruthy();
+    const previous = before.leagues.find(league => league.id === club.leagueId);
+    const current = before.leagues.find(league => league.id === nextLeague);
+    expect(previous, club.id).toBeTruthy();
+    expect(current, club.id).toBeTruthy();
+    const order = orderByCountry.get(previous.country) || [];
+    const oldLevel = order.indexOf(previous.name);
+    const newLevel = order.indexOf(current.name);
+    if (oldLevel >= 0 && newLevel >= 0) expect(Math.abs(newLevel - oldLevel), club.id).toBeLessThanOrEqual(1);
+  }
+  for (const league of after.leagues) {
+    for (const clubId of league.teams) expect(afterClubLeague.get(clubId), league.id + "/" + clubId).toBe(league.id);
+  }
+  for (const country of countryOrder) {
+    const group = before.leagues.filter(league => league.country === country.name)
+      .sort((a, b) => country.divisions.indexOf(a.name) - country.divisions.indexOf(b.name));
+    for (let index = 0; index < group.length - 1; index++) {
+      const upper = group[index], lower = group[index + 1];
+      if (!upper.teams.length || !lower.teams.length) continue;
+      const configured = upper.id === "brasileirao" && lower.id === "brasileirao-serie-b" ? 4 : 3;
+      const expected = Math.min(configured, Math.floor(upper.teams.length / 2), Math.floor(lower.teams.length / 2));
+      const promoted = lower.teams.filter(id => afterClubLeague.get(id) === upper.id).length;
+      const relegated = upper.teams.filter(id => afterClubLeague.get(id) === lower.id).length;
+      expect(promoted, country.name + " promoção " + lower.name).toBe(expected);
+      expect(relegated, country.name + " rebaixamento " + upper.name).toBe(expected);
+    }
+  }
+});
