@@ -1702,6 +1702,43 @@ function buildEuropeanQualifiers() {
   result.conference=unique(result.conference).filter(id=>!result.champions.includes(id)&&!result.europa.includes(id));
   return result;
 }
+function applyNationalPromotionRelegation() {
+  const promoted=[],relegated=[];
+  const leagues=(state.db.leagues||[]).filter(l=>l.type==="league"&&Array.isArray(l.teams)&&l.teams.length);
+  const countries=new Map();
+  leagues.forEach(league=>{const key=String(league.country||"").trim();if(!key)return;if(!countries.has(key))countries.set(key,[]);countries.get(key).push(league);});
+  countries.forEach(group=>{
+    if(group.length<2)return;
+    const countryConfig=(window.FM_LEAGUES?.countries||[]).find(c=>c.name===group[0].country);
+    const order=countryConfig?.divisions||[];
+    group.sort((a,b)=>{
+      const ai=order.indexOf(a.name),bi=order.indexOf(b.name);
+      if(ai>=0&&bi>=0)return ai-bi;
+      if(ai>=0)return -1;if(bi>=0)return 1;
+      return leagues.indexOf(a)-leagues.indexOf(b);
+    });
+    for(let i=0;i<group.length-1;i++){
+      const upper=group[i],lower=group[i+1];
+      const spots=Math.min(
+        upper.id==="brasileirao"&&lower.id==="brasileirao-serie-b"?4:Number(window.FM_LEAGUES?.promotionSpots||3),
+        Math.floor(upper.teams.length/2),Math.floor(lower.teams.length/2)
+      );
+      if(spots<1)continue;
+      const upTable=seasonStandings(upper),downTable=seasonStandings(lower);
+      const goingUp=downTable.slice(0,spots).map(row=>String(row.id));
+      const goingDown=upTable.slice(-spots).map(row=>String(row.id));
+      const upperIds=new Set(upper.teams.map(String)),lowerIds=new Set(lower.teams.map(String));
+      if(goingUp.some(id=>upperIds.has(id))||goingDown.some(id=>lowerIds.has(id)))continue;
+      upper.teams=[...upper.teams.filter(id=>!goingDown.includes(String(id))),...goingUp];
+      lower.teams=[...lower.teams.filter(id=>!goingUp.includes(String(id))),...goingDown];
+      goingUp.forEach(id=>{const club=state.db.teams.find(t=>String(t.id)===id);if(club)club.leagueId=upper.id;});
+      goingDown.forEach(id=>{const club=state.db.teams.find(t=>String(t.id)===id);if(club)club.leagueId=lower.id;});
+      promoted.push(...goingUp);relegated.push(...goingDown);
+    }
+  });
+  return {promoted,relegated};
+}
+
 function finishSeason() {
   if(!confirm("Encerrar a temporada? Os jogos de liga restantes serão simulados, as premiações pagas e uma nova temporada começará."))return;
   state.generatedFixtures.filter(f=>!f.isCup&&f.competitionId).forEach(f=>{
@@ -1739,13 +1776,8 @@ function finishSeason() {
   const spainTable=spainLeague?seasonStandings(spainLeague):[];
   const european=buildEuropeanQualifiers();
   state.continentalQualifiers={libertadores:brazilTable.slice(0,8).map(r=>r.id),sudamericana:brazilTable.slice(8,16).map(r=>r.id),...european};
-  let promoted=[],relegated=[];
-  const top=brazilLeague,second=state.db.leagues.find(l=>l.id==="brasileirao-serie-b");
-  if(top&&second){promoted=seasonStandings(second).slice(0,4).map(r=>r.id);relegated=seasonStandings(top).slice(-4).map(r=>r.id);
-    top.teams=[...top.teams.filter(id=>!relegated.includes(String(id))),...promoted];
-    second.teams=[...second.teams.filter(id=>!promoted.includes(String(id))),...relegated];
-    state.db.teams.forEach(t=>{if(top.teams.some(id=>String(id)===String(t.id)))t.leagueId=top.id;else if(second.teams.some(id=>String(id)===String(t.id)))t.leagueId=second.id;});
-  }
+  const movement=applyNationalPromotionRelegation();
+  const promoted=movement.promoted,relegated=movement.relegated;
   if(board&&managedClub&&!board.fired){
     const nextLeague=(state.db.leagues||[]).find(l=>l.id===managedClub.leagueId&&l.type==="league");
     if(nextLeague){
