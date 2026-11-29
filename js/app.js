@@ -47,6 +47,22 @@ const dateLabel = d =>
     year: "numeric"
   }).replace(".", "").toUpperCase();
 
+function synchronizeLeagueMemberships() {
+  const membershipByClub = new Map();
+  (state.db?.leagues || [])
+    .filter(league => league.type === "league" && Array.isArray(league.teams))
+    .forEach(league => {
+      league.teams.forEach(teamId => {
+        const key = String(teamId);
+        if (!membershipByClub.has(key)) membershipByClub.set(key, league.id);
+      });
+    });
+  (state.db?.teams || []).forEach(team => {
+    const leagueId = membershipByClub.get(String(team.id));
+    if (leagueId) team.leagueId = leagueId;
+  });
+}
+
 async function init() {
   try {
     const response = await fetch("database.json");
@@ -57,6 +73,7 @@ async function init() {
 
     state.db = await response.json();
     loadTransferCareer();
+    synchronizeLeagueMemberships();
     ensureGeneratedFixtures();
     try { state.matchHistory = JSON.parse(localStorage.getItem("fmb-match-history") || "[]"); } catch (_) { state.matchHistory = []; }
 
